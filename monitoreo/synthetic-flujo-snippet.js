@@ -10,7 +10,7 @@
  * version que vale es esta: ver la seccion Synthetic de docs/observabilidad.md.
  *
  * Credenciales (New Relic → Synthetics → Secure credentials), ninguna en el repo:
- *   SNIPPET_API_URL          https://ppc-snippets-dev.duckdns.org/api
+ *   SNIPPET_API_URL          https://ppc-snippets-prod.duckdns.org/api (es de la cuenta: vale para todos los monitores)
  *   SNIPPET_AUTH0_DOMAIN     el dominio de Auth0, sin https://
  *   SNIPPET_AUTH0_AUDIENCE   la audiencia de la API
  *   SNIPPET_CLIENT_ID        app M2M propia del synthetic

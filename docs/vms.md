@@ -14,7 +14,7 @@ Las VMs cuestan mientras están prendidas, así que **se prenden para trabajar y
 1. Pestaña **Actions** → workflow **VMs** → **Run workflow**.
 2. Elegir la VM (`dev` o `prod`) y la acción (`encender` o `apagar`).
 3. El último paso, **Estado**, muestra cómo quedó: `VM running` o `VM deallocated`.
-4. **Solo prod:** reanudar el [synthetic](observabilidad.md#synthetic-crear-leer-y-borrar) después de prenderla y pausarlo al apagarla. Si se apaga sola a las 23:00, pausarlo al día siguiente: hasta entonces su alerta queda abierta, y es justamente lo que avisa que falta pausarlo.
+4. **Solo prod:** después de prenderla, reanudar el [synthetic](observabilidad.md#synthetic-crear-leer-y-borrar) y habilitar en New Relic (Alerts → política `snippet-searcher-prod`) las condiciones "VM prod sin reportar" y "Servicio prod sin responder". Al apagarla, lo contrario: pausar el synthetic y deshabilitar esas dos. Si no, cada apagado manda cuatro avisos a `#vm-and-services-prod` (ver [Alertas](observabilidad.md#alertas)). Si se apaga sola a las 23:00, hacerlo al día siguiente: hasta entonces sus alertas quedan abiertas, y es justamente lo que avisa que falta.
 
 Puede usarlo cualquiera con permiso de escritura en este repo.
 
