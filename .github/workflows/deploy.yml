@@ -5,9 +5,10 @@ name: Deploy
 # El login en ghcr.io se hace acá, en el runner: la VM no necesita un docker login manual.
 #
 # El entorno sale de la rama (gitflow):
-# - dev: se despliega solo cuando cambia versiones.env o stack.yml en la rama dev.
-# - prod: se despliega solo cuando cambia versiones.env o stack.yml en main, o sea,
-#   cuando se mergea dev en main. Ese PR es el release.
+# - dev: se despliega solo cuando cambia versiones.env, stack.yml, la config de nginx
+#   (nginx/), el script de certbot (certbot/) o el agente de New Relic de la VM (monitoreo/)
+#   en la rama dev.
+# - prod: lo mismo en main, o sea, cuando se mergea dev en main. Ese PR es el release.
 # - A mano (workflow_dispatch): prod solo desde main, y dev desde cualquier otra rama.
 # Las VMs se prenden a mano (workflow VMs); con la VM apagada este workflow falla en el
 # paso "Verificar que la VM responde".
@@ -18,6 +19,9 @@ on:
     paths:
       - versiones.env
       - stack.yml
+      - nginx/**
+      - certbot/**
+      - monitoreo/**
   workflow_dispatch:
     inputs:
       entorno:
@@ -99,23 +103,21 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
 
-      - name: Crear la red edge si no existe
-        env:
-          # Le habla al Docker de la VM, no al del runner
-          DOCKER_CONTEXT: vm
-        run: |
-          # Red overlay que comparten este stack y el de nginx (stack.yml la declara external).
-          # Si ya existe no hace nada, así el deploy se puede correr las veces que haga falta.
-          if docker network inspect edge >/dev/null 2>&1; then
-            echo "La red edge ya existe"
-          else
-            docker network create --driver overlay edge
-          fi
-
       - name: Desplegar y esperar
         env:
           # Todos los `docker` de este paso le hablan a la VM, no al Docker del runner
           DOCKER_CONTEXT: vm
+          # Dominio de este ambiente (variable del GitHub Environment): lo usa nginx
+          DOMINIO: ${{ vars.DOMINIO }}
+          # Auth0 de este ambiente (variables del GitHub Environment): las usa Snippets
+          AUTH0_DOMAIN: ${{ vars.AUTH0_DOMAIN }}
+          AUTH0_AUDIENCE: ${{ vars.AUTH0_AUDIENCE }}
+          # Management API de Auth0 (variable y secret del GitHub Environment): la usa Snippets
+          AUTH0_MANAGEMENT_CLIENT_ID: ${{ vars.AUTH0_MANAGEMENT_CLIENT_ID }}
+          AUTH0_MANAGEMENT_CLIENT_SECRET: ${{ secrets.AUTH0_MANAGEMENT_CLIENT_SECRET }}
+          # New Relic de este ambiente (secret del GitHub Environment, una key por ambiente).
+          # El nombre de cada app usa ENTORNO, definido arriba para todo el workflow.
+          NEW_RELIC_LICENSE_KEY: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
         run: |
           set -euo pipefail
 
@@ -124,38 +126,30 @@ jobs:
           . ./versiones.env
           set +a
 
+          # Huella de la config de nginx: va en el nombre de la Swarm config (ver stack.yml).
+          NGINX_CONF_HASH=$(sha256sum nginx/default.conf.template | cut -c1-12)
+          export NGINX_CONF_HASH
+          # Lo mismo con el script de certbot
+          CERTBOT_SCRIPT_HASH=$(sha256sum certbot/certbot.sh | cut -c1-12)
+          export CERTBOT_SCRIPT_HASH
+          # Y con el script de arranque de nginx
+          NGINX_CERT_HASH=$(sha256sum nginx/40-certificado.sh | cut -c1-12)
+          export NGINX_CERT_HASH
+
           docker stack deploy --with-registry-auth -c stack.yml "$STACK"
 
-          # Espera hasta 5 minutos a que todos estén en N/N y sin actualizaciones en curso
-          for _ in $(seq 1 60); do
-            listo=1
-            for servicio in $(docker stack services "$STACK" --format '{{.Name}}'); do
-              estado=$(docker service inspect "$servicio" --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}')
-              case "$estado" in
-                ""|completed) ;;
-                updating) listo=0 ;;
-                *)
-                  echo "$servicio: la actualización quedó en '$estado'"
-                  docker service ps "$servicio" --no-trunc
-                  exit 1
-                  ;;
-              esac
-            done
-            if docker stack services "$STACK" --format '{{.Replicas}}' | awk -F'[/ ]' '$1 != $2 { exit 1 }'; then
-              :
-            else
-              listo=0
-            fi
-            if [ "$listo" -eq 1 ]; then
-              docker stack services "$STACK"
-              exit 0
-            fi
-            sleep 5
-          done
+          # Espera hasta 5 minutos a que todo esté en N/N y sin actualizaciones en curso
+          bash scripts/esperar-stack.sh "$STACK"
 
-          echo "Los servicios no llegaron al estado deseado a tiempo"
-          docker stack services "$STACK"
-          exit 1
+      - name: Agente de infraestructura de New Relic
+        env:
+          DOCKER_CONTEXT: vm
+          NEW_RELIC_LICENSE_KEY: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
+        run: |
+          # Fuera del stack: necesita privileged y pid: host, que docker stack deploy no soporta.
+          # docker compose crea un contenedor común en la VM; si nada cambió, no lo toca.
+          # Va después del stack: si falla, la app ya quedó desplegada.
+          docker compose -f monitoreo/compose.yml up -d --wait
 
       - name: Estado de las tareas
         env:
@@ -165,3 +159,17 @@ jobs:
           # y uno que se actualizó aparece con la tarea nueva y la anterior en Shutdown.
           docker stack ps "$STACK" --no-trunc \
             --format 'table {{.Name}}\t{{.Image}}\t{{.DesiredState}}\t{{.CurrentState}}'
+
+      # Al final, igual que el agente: si falla, la app ya quedó desplegada
+      - name: Borrar imágenes que ya no se usan
+        env:
+          DOCKER_CONTEXT: vm
+        run: |
+          # Cada deploy baja imágenes nuevas y las anteriores quedaban en el disco: el disco de la VM
+          # subía en cada deploy y nunca bajaba. Se borran las que no usa ningún contenedor.
+          # El rollback no las necesita: se hace revirtiendo versiones.env, y Swarm vuelve a bajar
+          # la imagen de ghcr.io (ver "Volver a una versión anterior" en docs/despliegue.md).
+          # El df de antes y después deja en el log cuánto se liberó.
+          docker system df
+          docker image prune --all --force
+          docker system df

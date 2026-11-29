@@ -6,9 +6,9 @@ No tiene código ni build. Son archivos de configuración.
 
 ## Estado
 
-- `docker-compose.yml`: levanta **Permisos**, **PrintScript** y **Snippets** (con sus bases), y el **asset-service** de la cátedra con su Azurite. Los demás servicios se agregan cuando tengan su imagen disponible.
-- `stack.yml` y `versiones.env`: lo que corre en las VMs (Docker Swarm). Se despliega con el workflow **Deploy** (ver [Despliegue a las VMs](#despliegue-a-las-vms)).
-- Workflow **VMs**: funcionando. Enciende y apaga las VMs de dev y prod (ver [Encender y apagar las VMs](#encender-y-apagar-las-vms)).
+- `docker-compose.yml`: levanta **Permisos**, **PrintScript** y **Snippets** (con sus bases), **Redis**, y el **asset-service** de la cátedra con su Azurite. Los demás servicios se agregan cuando tengan su imagen disponible.
+- `stack.yml` y `versiones.env`: lo que corre en las VMs (Docker Swarm). Es lo mismo que el compose, más la **UI**, **nginx** (la entrada, con HTTPS) y **certbot** (el certificado). Se despliega con el workflow **Deploy** (ver [Despliegue a las VMs](docs/despliegue.md)).
+- Workflow **VMs**: funcionando. Enciende y apaga las VMs de dev y prod (ver [Encender y apagar las VMs](docs/vms.md)).
 
 ## Por qué un repo aparte
 
@@ -20,15 +20,16 @@ Tiene que ser un solo archivo porque Docker Compose crea **una red por archivo**
 
 | Servicio | Qué es | De quién |
 |---|---|---|
-| UI | La interfaz web: es lo que usa el usuario y le habla a Snippets | La cátedra |
+| UI | La interfaz web: es lo que usa el usuario y le habla a Snippets | Nosotros (fork del repo de la cátedra) |
 | Snippets | Puerta de entrada de todo lo que es snippet | Nosotros |
 | Permisos | Quién puede ver o editar qué | Nosotros |
 | PrintScript | Valida, formatea, lintea y ejecuta | Nosotros |
 | Snippet Store | Guarda y lee el código de los snippets | La cátedra |
 | Una base Postgres por servicio propio | Cada servicio es dueño de sus datos | — |
+| Redis | Cola de trabajos asincrónicos de Snippets | Nosotros |
+| nginx | La puerta de entrada en las VMs: HTTPS, `/` va a la UI y `/api/` a Snippets | Nosotros |
 
-Todavía no se sabe cómo entrega la cátedra la UI (imagen lista o código para construir), así que no tiene puerto asignado. Se define cuando la tengamos.
-
+La UI y nginx corren solo en las VMs, no en el `docker-compose.yml`. Para trabajar en la UI en tu máquina se usa el servidor de desarrollo, como explica el README de `printscript-ui` (`npm run dev`).
 
 ## Requisitos
 
@@ -68,6 +69,7 @@ Reservados para que los servicios no choquen entre sí en una misma máquina. To
 | Postgres de Snippets | 5433 |
 | Postgres de Permisos | 5434 |
 | Postgres de PrintScript | 5435 |
+| Redis | 6379 |
 
 Estos puertos son solo para entrar **desde tu máquina**. Entre contenedores no se usan: cada servicio le habla a otro por su nombre y su puerto interno, por ejemplo `http://printscript:8080`.
 
@@ -82,7 +84,8 @@ cp .env.example .env
 - `.env` está en el `.gitignore`: es de cada máquina y nunca se sube.
 - `.env.example` sí se sube: documenta qué variables existen.
 - Los `*_TAG` (por ejemplo `PERMISSIONS_TAG`) son el SHA del commit de la imagen publicada. Se copia de la página del paquete en GitHub. Esto es solo para el compose local: los tags que corren en las VMs están en `versiones.env`.
-
+- `AUTH0_DOMAIN` y `AUTH0_AUDIENCE` le dicen a Snippets, PrintScript y Permisos qué tokens aceptar: de qué tenant de Auth0 y para qué API. Son públicos y todo el equipo usa el mismo tenant, así que el `.env.example` ya trae los valores reales.
+- `NEW_RELIC_LICENSE_KEY` y `NEW_RELIC_AGENT_ENABLED` son opcionales: en local el agente de New Relic queda apagado. Para probarlo, cada uno crea su propia key de tipo *Ingest - License* en New Relic y la pone en su `.env`. Los servicios aparecen como `<servicio>-local`.
 
 ## Cómo agregar un servicio
 
@@ -90,67 +93,21 @@ cp .env.example .env
 2. Usar el puerto que le corresponde en la tabla de arriba.
 3. Si necesita variables propias, agregarlas a `.env.example` con un valor por defecto.
 
-## Despliegue a las VMs
+Para que además corra en las VMs:
 
-Las VMs corren un Docker Swarm de un solo nodo con el `stack.yml`: los mismos servicios del compose, pero sin puertos publicados y con la sección `deploy:` de Swarm. El stack es el mismo archivo en dev y en prod; lo que cambia entre ambientes es la versión de cada imagen, que sale de la rama.
+4. Agregarlo a `stack.yml` (sin `ports`) y su `<SERVICIO>_TAG` a `versiones.env`, con el SHA de una imagen ya publicada. El bot solo actualiza variables que ya existen.
+5. En el repo del servicio, sumar el job `update-infra` a su `publish.yml` con su `tag-var`. Ojo de no copiar el `tag-var` de otro servicio.
+6. En la organización, darle acceso al repo del servicio al secret `INFRA_APP_PRIVATE_KEY` y a la variable `INFRA_APP_CLIENT_ID`.
 
-| Archivo | Para qué |
+## Documentación
+
+Lo que no hace falta para levantar el entorno en local está en `docs/`, un archivo por tema:
+
+| Archivo | Qué tiene |
 |---|---|
-| `stack.yml` | Los servicios tal como corren en las VMs. Las imágenes que no construimos (`asset-service`, `azurite` y `postgres`) están fijadas por digest, así que solo cambian si alguien cambia este archivo en un PR |
-| `versiones.env` | El SHA de la imagen de cada servicio. Se llama igual en `dev` y en `main` |
-| `.github/workflows/deploy.yml` | Despliega el stack en la VM del entorno |
-
-### Cómo llega el código a una VM
-
-Este repo usa gitflow, igual que los servicios: `dev` es el entorno dev y `main` es prod.
-
-- Todos los PRs de este repo van a **`dev`**. `main` solo recibe el PR de `dev` a `main`.
-- Cuando un servicio mergea a su `dev`, se publica la imagen y un bot (`ppc-ingsis-infra-updater`) commitea el SHA nuevo en `versiones.env` de la rama `dev` de este repo. Ese commit despliega a dev solo.
-- El **release a prod** es el PR de `dev` a `main`. Lleva el mismo `versiones.env`, así que prod corre exactamente la imagen que se probó en dev: la imagen se construye una sola vez, en `dev`.
-- La rama decide el entorno: lo que cambia en `main` se despliega a prod y lo que cambia en `dev` se despliega a dev. El workflow no deja desplegar prod desde otra rama.
-- `versiones.env` lo escribe el bot. No se edita a mano, salvo para arreglar algo.
-
-### Cómo se despliega
-
-El workflow **Deploy** corre cuando cambia `versiones.env` o `stack.yml` en `dev` o en `main`. También se puede lanzar a mano: pestaña **Actions** → **Deploy** → **Run workflow**, eligiendo la rama del entorno (`dev` para dev, `main` para prod).
-
-1. El runner de GitHub se conecta por SSH al Docker de la VM del entorno. Las claves y el host están en los Environments `dev` y `prod` del repo.
-2. Corre `docker stack deploy` con los tags de `versiones.env`. Swarm recrea solo los servicios cuya definición cambió.
-3. Espera hasta 5 minutos a que todos los servicios estén en N/N, y al final imprime el estado de cada tarea con su edad.
-
-Con la VM apagada el deploy falla en el paso **Verificar que la VM responde**. Se prende con el workflow **VMs** y se vuelve a correr (**Re-run jobs**) sobre el run más reciente: un re-run usa el commit de ese run, así que uno viejo desplegaría versiones viejas.
-
-## Encender y apagar las VMs
-
-Hay una VM por entorno, en Azure:
-
-| Entorno | VM | Rama que se deploya ahí |
-|---|---|---|
-| dev | `vm-snippet-dev` | `dev` |
-| prod | `vm-snippet-prod` | `main` |
-
-Las VMs cuestan mientras están prendidas, así que **se prenden para trabajar y se apagan al terminar**. Además, se apagan solas todos los días a las 23:00 (hora de Argentina) por si alguien se olvida.
-
-### Cómo
-
-1. Pestaña **Actions** → workflow **VMs** → **Run workflow**.
-2. Elegir la VM (`dev` o `prod`) y la acción (`encender` o `apagar`).
-3. El último paso, **Estado**, muestra cómo quedó: `VM running` o `VM deallocated`.
-
-Puede usarlo cualquiera con permiso de escritura en este repo.
-
-### Cómo se conecta con Azure
-
-El workflow entra a Azure con OIDC: no hay ninguna contraseña de Azure guardada en GitHub.
-
-- En Azure hay una identidad (`gh-snippet-searcher-infra`) que solo acepta workflows que corren desde la rama `main` de este repo.
-- Esa identidad tiene el rol **Colaborador de la máquina virtual** solo sobre el grupo de recursos `rg-snippet-searcher`.
-- Los secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` y `AZURE_SUBSCRIPTION_ID` son identificadores, no contraseñas. Están como secrets para que no aparezcan en los logs, que en este repo son públicos.
-
-### Si falla
-
-| Error | Causa probable |
-|---|---|
-| `AADSTS700213: No matching federated identity` | La credencial federada no coincide con el repo o la rama. Se corrió desde una rama que no es `main`. |
-| Se queda colgado en `Attempting Azure CLI login` y corta a los 5 minutos | La identidad no tiene el rol correcto sobre el grupo de recursos. Revisar en Azure: IAM → Comprobar acceso. |
-| `AuthorizationFailed` | Mismo caso: falta el rol, o se acaba de asignar y todavía no se propagó (esperar unos minutos). |
+| [Arquitectura](docs/arquitectura.md) | Qué corre en cada VM, cómo se hablan los servicios y cómo llega el código a las VMs (diagramas) |
+| [Despliegue](docs/despliegue.md) | Cómo llega el código a las VMs, las ramas, el workflow Deploy, los límites de memoria y el rollback |
+| [Observabilidad](docs/observabilidad.md) | New Relic: agentes, puntos de falla y SLO, synthetic, alertas y dashboard |
+| [Auth0](docs/auth0.md) | El tenant, la API, el rol automático y las credenciales de la Management API |
+| [nginx y HTTPS](docs/nginx-y-https.md) | La entrada de cada VM y el certificado |
+| [VMs](docs/vms.md) | Prender y apagar las VMs y cómo se conecta el workflow con Azure |

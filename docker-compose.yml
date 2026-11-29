@@ -15,6 +15,13 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://permissions-db:5432/${PERMISSIONS_DB_NAME:-permissions}
       POSTGRES_USER: ${PERMISSIONS_DB_USER:-permissions}
       POSTGRES_PASSWORD: ${PERMISSIONS_DB_PASSWORD:-permissions}
+      # New Relic: apagado salvo que pongas tu key en el .env (ver .env.example)
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_AGENT_ENABLED: ${NEW_RELIC_AGENT_ENABLED:-false}
+      NEW_RELIC_APP_NAME: permissions-local
+      # Auth0: Permisos también valida el token (presentación de Auth0, diap. 48)
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?falta-definir-AUTH0_DOMAIN-en-el-.env}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?falta-definir-AUTH0_AUDIENCE-en-el-.env}
     depends_on:
       permissions-db:
         condition: service_healthy
@@ -42,22 +49,52 @@ services:
     environment:
       # En desarrollo local (bootRun) escucha en 8082; acá escucha en 8080 como el resto
       SERVER_PORT: 8080
+      # New Relic: apagado salvo que pongas tu key en el .env (ver .env.example)
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_AGENT_ENABLED: ${NEW_RELIC_AGENT_ENABLED:-false}
+      NEW_RELIC_APP_NAME: printscript-local
+      # Auth0: PrintScript también valida el token (presentación de Auth0, diap. 48)
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?falta-definir-AUTH0_DOMAIN-en-el-.env}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?falta-definir-AUTH0_AUDIENCE-en-el-.env}
 
   snippets:
     image: ghcr.io/ppc-ingsis/snippet-service:${SNIPPETS_TAG:?falta-definir-SNIPPETS_TAG-en-el-.env}
     ports:
       - "127.0.0.1:8080:8080" # solo desde esta máquina
     environment:
-      # La app trae localhost como host de la base y de PrintScript: acá se pisan con nombres de servicio
+      # La app trae localhost como host de la base y de los otros servicios: acá se pisan con nombres de servicio
       SPRING_DATASOURCE_URL: jdbc:postgresql://snippets-db:5432/${SNIPPETS_DB_NAME:-snippets}
       POSTGRES_USER: ${SNIPPETS_DB_USER:-snippets}
       POSTGRES_PASSWORD: ${SNIPPETS_DB_PASSWORD:-snippets}
       PRINTSCRIPT_URL: http://printscript:8080
+      # La ejecución interactiva va por WebSocket: misma dirección, otro esquema
+      PRINTSCRIPT_WS_URL: ws://printscript:8080
+      # El puerto es el de adentro del contenedor (8080), no el que se publica en esta máquina
+      ASSET_SERVICE_URL: http://asset-service:8080
+      PERMISSIONS_URL: http://permissions:8080
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?falta-definir-AUTH0_DOMAIN-en-el-.env}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?falta-definir-AUTH0_AUDIENCE-en-el-.env}
+      # Management API de Auth0: opcional en local. Sin esto Snippets arranca igual, pero GET /users falla
+      AUTH0_MANAGEMENT_CLIENT_ID: ${AUTH0_MANAGEMENT_CLIENT_ID:-}
+      AUTH0_MANAGEMENT_CLIENT_SECRET: ${AUTH0_MANAGEMENT_CLIENT_SECRET:-}
+      # New Relic: apagado salvo que pongas tu key en el .env (ver .env.example)
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_AGENT_ENABLED: ${NEW_RELIC_AGENT_ENABLED:-false}
+      NEW_RELIC_APP_NAME: snippets-local
     depends_on:
       snippets-db:
         condition: service_healthy
       printscript:
         condition: service_started
+      # Sin healthcheck propio: solo se espera a que arranquen
+      permissions:
+        condition: service_started
+      asset-service:
+        condition: service_started
+      redis:
+        condition: service_healthy
 
   snippets-db:
     image: postgres:18
@@ -75,6 +112,19 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379" # solo desde esta máquina
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   asset-service:
     # La cátedra publica solo `latest`, no hay un tag fijo para elegir
     image: ghcr.io/austral-ingsis/snippet-asset-service:latest
@@ -82,8 +132,10 @@ services:
       - "127.0.0.1:8083:8080" # solo desde esta máquina
     environment:
       AZURE_HOST: http://azurite
-      # El entrypoint carga el agente de New Relic; sin licencia, se apaga
-      NEW_RELIC_AGENT_ENABLED: "false"
+      # New Relic: apagado salvo que pongas tu key en el .env (ver .env.example)
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_AGENT_ENABLED: ${NEW_RELIC_AGENT_ENABLED:-false}
+      NEW_RELIC_APP_NAME: asset-service-local
     depends_on:
       azurite:
         condition: service_started
@@ -96,6 +148,7 @@ services:
 volumes:
   permissions-db-data:
   snippets-db-data:
+  redis-data:
   azurite-data:
 
 # Plantilla para cada servicio nuevo, siguiendo el de Permisos o el de Snippets:

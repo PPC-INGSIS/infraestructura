@@ -1,30 +1,51 @@
 # Stack de Snippet Searcher para las VMs (Docker Swarm).
 # Para desarrollar en tu máquina se usa docker-compose.yml.
 #
-# Acá no se publican puertos: los servicios se hablan por nombre dentro de la red
-# del stack, y hacia afuera el único que va a atender es nginx (etapa siguiente).
+# Desde afuera solo se entra por nginx (80 y 443): es el único servicio con `ports`. Los demás
+# no publican nada y se hablan por nombre dentro de la red del stack. nginx también les llega
+# por nombre, por esa misma red.
 #
 # OJO: en los mensajes de ${VAR:?mensaje} no usar guiones. `docker stack deploy` los
 # toma como valor por defecto y deploya una imagen con un tag equivocado, sin fallar.
 #
 # Las contraseñas de las bases son secrets de Swarm, creados a mano en cada VM antes del
 # primer deploy:  docker secret create <nombre> -
+#
+# New Relic: NEW_RELIC_LICENSE_KEY es un secret del GitHub Environment y llega como variable de
+# entorno, no como secret de Swarm: el agente arranca antes que Spring y no lee /run/secrets/.
+# NEW_RELIC_APP_NAME lleva el ambiente (ENTORNO, lo define deploy.yml) para no mezclar dev y prod.
+# En los servicios que todavía no traen el agente en la imagen, estas variables no hacen nada.
+#
+# Memoria: cada servicio tiene un límite (deploy.resources.limits.memory) y la suma deja margen
+# para el contenedor extra de un deploy con start-first. Las JVMs llevan -XX:MaxRAMPercentage=75:
+# sin eso, con el límite el heap máximo baja al 25 %. Valores y medición en docs/despliegue.md (Límites de memoria).
 
 services:
   permissions:
     image: ghcr.io/ppc-ingsis/permissions-service:${PERMISSIONS_TAG:?falta_definir_PERMISSIONS_TAG}
     environment:
+      # Heap hasta el 75 % del límite; el resto queda para la JVM fuera del heap y el agente.
+      # Se suma al comando de la imagen, que trae el -javaagent: no lo pisa
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
       SERVER_PORT: 8080
       SPRING_DATASOURCE_URL: jdbc:postgresql://permissions-db:5432/${PERMISSIONS_DB_NAME:-permissions}
       POSTGRES_USER: ${PERMISSIONS_DB_USER:-permissions}
       # Spring lee cada archivo de /run/secrets/ como una propiedad con el nombre del archivo:
       # así ${POSTGRES_PASSWORD} del application.properties sale del secret
       SPRING_CONFIG_IMPORT: optional:configtree:/run/secrets/
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:?falta_definir_NEW_RELIC_LICENSE_KEY}
+      NEW_RELIC_APP_NAME: permissions-${ENTORNO:?falta_definir_ENTORNO}
+      # Auth0: Permisos también valida el token (presentación de Auth0, diap. 48)
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?falta_definir_AUTH0_DOMAIN}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?falta_definir_AUTH0_AUDIENCE}
     secrets:
       - source: permissions_db_password
         target: POSTGRES_PASSWORD
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 1G
       update_config:
         # Arranca el contenedor nuevo antes de apagar el viejo, para no cortar el servicio
         order: start-first
@@ -46,6 +67,9 @@ services:
       retries: 10
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 256M
       update_config:
         # Nunca dos bases sobre los mismos datos: apaga la vieja antes de arrancar la nueva
         order: stop-first
@@ -54,8 +78,18 @@ services:
     image: ghcr.io/ppc-ingsis/printscript-service:${PRINTSCRIPT_TAG:?falta_definir_PRINTSCRIPT_TAG}
     environment:
       SERVER_PORT: 8080
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:?falta_definir_NEW_RELIC_LICENSE_KEY}
+      NEW_RELIC_APP_NAME: printscript-${ENTORNO:?falta_definir_ENTORNO}
+      # Sin JAVA_TOOL_OPTIONS acá: el Dockerfile ya la define con MaxRAMPercentage=75 y el
+      # -javaagent, y una variable del stack la reemplazaría entera (se perdería el agente)
+      # Auth0: PrintScript también valida el token (presentación de Auth0, diap. 48)
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?falta_definir_AUTH0_DOMAIN}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?falta_definir_AUTH0_AUDIENCE}
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 1G
       update_config:
         # Arranca el contenedor nuevo antes de apagar el viejo, para no cortar el servicio
         order: start-first
@@ -63,20 +97,38 @@ services:
   snippets:
     image: ghcr.io/ppc-ingsis/snippet-service:${SNIPPETS_TAG:?falta_definir_SNIPPETS_TAG}
     environment:
+      # Heap hasta el 75 % del límite; el resto queda para la JVM fuera del heap y el agente.
+      # Se suma al comando de la imagen, que trae el -javaagent: no lo pisa
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
       SPRING_DATASOURCE_URL: jdbc:postgresql://snippets-db:5432/${SNIPPETS_DB_NAME:-snippets}
       POSTGRES_USER: ${SNIPPETS_DB_USER:-snippets}
       PRINTSCRIPT_URL: http://printscript:8080
+      # La ejecución interactiva va por WebSocket: misma dirección, otro esquema. Sin esto, la app usa
+      # ws://localhost:8082, que adentro del contenedor es Snippets mismo, y no arranca ninguna ejecución
+      PRINTSCRIPT_WS_URL: ws://printscript:8080
+      # Sin estas dos, la app usa sus defaults de localhost y apunta a su propio contenedor:
+      # guardar el contenido y registrar al dueño fallan, y crear un snippet responde 502
+      ASSET_SERVICE_URL: http://asset-service:8080
+      PERMISSIONS_URL: http://permissions:8080
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
       SPRING_CONFIG_IMPORT: optional:configtree:/run/secrets/
+      # Auth0: quién emite los tokens y para qué API (variables del GitHub Environment)
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?falta_definir_AUTH0_DOMAIN}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?falta_definir_AUTH0_AUDIENCE}
+      # Management API de Auth0, para listar usuarios al compartir (app M2M "Snippets (M2M)")
+      AUTH0_MANAGEMENT_CLIENT_ID: ${AUTH0_MANAGEMENT_CLIENT_ID:?falta_definir_AUTH0_MANAGEMENT_CLIENT_ID}
+      AUTH0_MANAGEMENT_CLIENT_SECRET: ${AUTH0_MANAGEMENT_CLIENT_SECRET:?falta_definir_AUTH0_MANAGEMENT_CLIENT_SECRET}
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:?falta_definir_NEW_RELIC_LICENSE_KEY}
+      NEW_RELIC_APP_NAME: snippets-${ENTORNO:?falta_definir_ENTORNO}
     secrets:
       - source: snippets_db_password
         target: POSTGRES_PASSWORD
-    networks:
-      # default: la red de este stack (PrintScript y su base).
-      # edge: la red compartida con el stack de nginx. nginx solo ve lo que está en edge.
-      - default
-      - edge
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 1G
       update_config:
         # Arranca el contenedor nuevo antes de apagar el viejo, para no cortar el servicio
         order: start-first
@@ -98,19 +150,48 @@ services:
       retries: 10
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 256M
       update_config:
         # Nunca dos bases sobre los mismos datos: apaga la vieja antes de arrancar la nueva
+        order: stop-first
+
+  redis:
+    image: redis:7.4-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 128M
+      update_config:
+        # Guarda la cola: nunca dos instancias sobre los mismos datos
         order: stop-first
 
   asset-service:
     # La cátedra publica solo `latest`, no hay un tag fijo para elegir
     image: ghcr.io/austral-ingsis/snippet-asset-service:latest@sha256:eacad54bf95717c5483619ad1fe45a9b4a0012a37b451c37baf13e6f43200656
     environment:
+      # Heap hasta el 75 % del límite; el resto queda para la JVM fuera del heap y el agente.
+      # Se suma al comando de la imagen, que trae el -javaagent: no lo pisa
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
       AZURE_HOST: http://azurite
-      # El entrypoint carga el agente de New Relic; sin licencia, se apaga
-      NEW_RELIC_AGENT_ENABLED: "false"
+      # La imagen de la cátedra ya trae el agente de New Relic: con la key, manda datos
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:?falta_definir_NEW_RELIC_LICENSE_KEY}
+      NEW_RELIC_APP_NAME: asset-service-${ENTORNO:?falta_definir_ENTORNO}
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 1G
       update_config:
         # Arranca el contenedor nuevo antes de apagar el viejo, para no cortar el servicio
         order: start-first
@@ -121,9 +202,84 @@ services:
       - azurite-data:/data
     deploy:
       replicas: 1
+      resources:
+        limits:
+          memory: 384M
       update_config:
         # Guarda archivos: nunca dos instancias sobre los mismos datos
         order: stop-first
+
+  ui:
+    # La UI (React) servida por su propio nginx en el 80. No publica puertos: el tráfico le
+    # llega desde el nginx de borde, por la red del stack.
+    image: ghcr.io/ppc-ingsis/printscript-ui:${UI_TAG:?falta_definir_UI_TAG}
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 64M
+      update_config:
+        # Arranca el contenedor nuevo antes de apagar el viejo, para no cortar el servicio
+        order: start-first
+
+  nginx:
+    image: nginx:1.30-alpine@sha256:47928bf67eb62a1863cb08d9ecb52d3e704304ba614eaee17884204677702951
+    environment:
+      # Dominio de este ambiente (sale del GitHub Environment): lo usan la plantilla y el script.
+      DOMINIO: ${DOMINIO:?falta_definir_DOMINIO}
+    ports:
+      # HTTP: desafío de Let's Encrypt y redirección a HTTPS
+      - target: 80
+        published: 80
+        protocol: tcp
+        mode: ingress
+      # HTTPS
+      - target: 443
+        published: 443
+        protocol: tcp
+        mode: ingress
+    configs:
+      - source: nginx_conf
+        # Va a templates/: al arrancar, la imagen completa la plantilla y deja el resultado en conf.d/
+        target: /etc/nginx/templates/default.conf.template
+      - source: nginx_certificado
+        # La imagen corre los scripts de esta carpeta antes de arrancar nginx, solo si son ejecutables
+        target: /docker-entrypoint.d/40-certificado.sh
+        mode: 0555
+    volumes:
+      # Donde certbot deja los archivos del desafío de Let's Encrypt. nginx solo los lee.
+      - certbot-www:/var/www/certbot:ro
+      # Certificado y clave privada. Los escribe certbot; nginx solo los lee.
+      - letsencrypt:/etc/letsencrypt:ro
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 64M
+      update_config:
+        # Arranca el contenedor nuevo antes de apagar el viejo, para no cortar el servicio
+        order: start-first
+
+  certbot:
+    # Pide el certificado de DOMINIO la primera vez y después lo renueva (certbot/certbot.sh)
+    image: certbot/certbot:v5.9.0@sha256:bc93cb710b413e6b456d622f9b0133b3e109c0a78c2ed9976af43d209b0a1805
+    # La imagen arranca `certbot` directo; acá corre el script, que lo llama en un loop
+    entrypoint: [ "sh", "/certbot.sh" ]
+    environment:
+      DOMINIO: ${DOMINIO:?falta_definir_DOMINIO}
+    configs:
+      - source: certbot_script
+        target: /certbot.sh
+    volumes:
+      # Escribe el archivo del desafío; nginx lo lee del mismo volumen
+      - certbot-www:/var/www/certbot
+      # Certificado, clave privada y cuenta de Let's Encrypt. La clave nunca sale de la VM.
+      - letsencrypt:/etc/letsencrypt
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 128M
 
 secrets:
   permissions_db_password:
@@ -134,9 +290,23 @@ secrets:
 volumes:
   permissions-db-data:
   snippets-db-data:
+  redis-data:
   azurite-data:
+  certbot-www:
+  letsencrypt:
 
-networks:
-  edge:
-    # La crea el deploy (deploy.yml) antes de desplegar. La comparten este stack y el de nginx.
-    external: true
+configs:
+  nginx_conf:
+    # Una config no se puede editar: el nombre lleva la huella del archivo (NGINX_CONF_HASH,
+    # la calcula deploy.yml). Mismo archivo, mismo nombre: Swarm no toca nginx. Archivo
+    # distinto: config nueva y Swarm reemplaza solo nginx.
+    name: snippet-searcher_nginx_conf_${NGINX_CONF_HASH:?falta_definir_NGINX_CONF_HASH}
+    file: ./nginx/default.conf.template
+  certbot_script:
+    # Igual que nginx_conf: la huella en el nombre hace que un cambio en el script reemplace certbot
+    name: snippet-searcher_certbot_script_${CERTBOT_SCRIPT_HASH:?falta_definir_CERTBOT_SCRIPT_HASH}
+    file: ./certbot/certbot.sh
+  nginx_certificado:
+    # Script de arranque de nginx: espera el certificado y recarga cuando cambia
+    name: snippet-searcher_nginx_certificado_${NGINX_CERT_HASH:?falta_definir_NGINX_CERT_HASH}
+    file: ./nginx/40-certificado.sh
