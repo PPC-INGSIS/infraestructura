@@ -6,7 +6,7 @@ No tiene código ni build. Son archivos de configuración.
 
 ## Estado
 
-- `docker-compose.yml`: levanta **Permisos**, **PrintScript** y **Snippets** (con sus bases), **Redis**, y el **asset-service** de la cátedra con su Azurite. Los demás servicios se agregan cuando tengan su imagen disponible.
+- `docker-compose.yml`: levanta **Permisos** y **Snippets** (con sus bases), **PrintScript**, **Redis**, y el **asset-service** de la cátedra con su Azurite. La UI y nginx no están: corren solo en las VMs (ver [Qué va a levantar](#qué-va-a-levantar)).
 - `stack.yml` y `versiones.env`: lo que corre en las VMs (Docker Swarm). Es lo mismo que el compose, más la **UI**, **nginx** (la entrada, con HTTPS) y **certbot** (el certificado). Se despliega con el workflow **Deploy** (ver [Despliegue a las VMs](docs/despliegue.md)).
 - Workflow **VMs**: funcionando. Enciende y apaga las VMs de dev y prod (ver [Encender y apagar las VMs](docs/vms.md)).
 
@@ -68,7 +68,6 @@ Reservados para que los servicios no choquen entre sí en una misma máquina. To
 | Snippet Store | 8083 |
 | Postgres de Snippets | 5433 |
 | Postgres de Permisos | 5434 |
-| Postgres de PrintScript | 5435 |
 | Redis | 6379 |
 
 Estos puertos son solo para entrar **desde tu máquina**. Entre contenedores no se usan: cada servicio le habla a otro por su nombre y su puerto interno, por ejemplo `http://printscript:8080`.
