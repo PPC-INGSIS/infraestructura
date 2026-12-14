@@ -118,6 +118,8 @@ jobs:
           # New Relic de este ambiente (secret del GitHub Environment, una key por ambiente).
           # El nombre de cada app usa ENTORNO, definido arriba para todo el workflow.
           NEW_RELIC_LICENSE_KEY: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
+          # Orígenes que Snippets acepta por CORS (variable del GitHub Environment, separados por coma)
+          CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
         run: |
           set -euo pipefail
 

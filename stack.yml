@@ -121,6 +121,8 @@ services:
       AUTH0_MANAGEMENT_CLIENT_SECRET: ${AUTH0_MANAGEMENT_CLIENT_SECRET:?falta_definir_AUTH0_MANAGEMENT_CLIENT_SECRET}
       NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:?falta_definir_NEW_RELIC_LICENSE_KEY}
       NEW_RELIC_APP_NAME: snippets-${ENTORNO:?falta_definir_ENTORNO}
+      # CORS: orígenes del navegador que pueden llamar a la API. En dev incluye localhost:5173 para la UI local
+      SNIPPETS_CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?falta_definir_CORS_ALLOWED_ORIGINS}
     secrets:
       - source: snippets_db_password
         target: POSTGRES_PASSWORD
